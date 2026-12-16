@@ -17,6 +17,8 @@ then
     exit 1
 fi
 
+validate_repo_path "$1"
+validate_repo_path "$2"
 ok "Moving repo $1 to $2"
 SRC_FOLDER="${REPO_ROOT}/$USER/$1"
 TGT_FOLDER="${REPO_ROOT}/$USER/$2"

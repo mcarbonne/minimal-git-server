@@ -36,3 +36,16 @@ die()
     safe_tput setaf 1; echo "$*"; safe_tput sgr0
     exit 1
 }
+
+validate_repo_path()
+{
+    local path="$1"
+    if [ -z "$path" ]; then
+        die "Invalid path: empty"
+    fi
+    case "$path" in
+        /*|.|..|*/..|../*|*/../*|*/.|./*|*/./*)
+            die "Invalid path '$path'"
+            ;;
+    esac
+}

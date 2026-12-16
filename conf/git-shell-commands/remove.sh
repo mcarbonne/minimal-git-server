@@ -17,6 +17,7 @@ then
     exit 1
 fi
 
+validate_repo_path "$1"
 warning "Deleting $1"
 TARGET_FOLDER="${REPO_ROOT}/$USER/$1"
 
