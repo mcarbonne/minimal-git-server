@@ -39,6 +39,29 @@ check_mode()
     [ "$actual" = "$expected" ]
 }
 
+run_config_test()
+{
+    local cfg="$1"
+    local cfg_file
+    cfg_file=$(mktemp)
+    printf '%s\n' "$cfg" > "$cfg_file"
+    local rc=0
+    docker run --rm \
+        -v "$cfg_file:/srv/config.yml:ro" \
+        test-minimal-git-server true || rc=$?
+    rm -f "$cfg_file"
+    return "$rc"
+}
+
+run_config_test_expect_error()
+{
+    local expected_err="$1"
+    local cfg="$2"
+    local output rc=0
+    output=$(run_config_test "$cfg" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] && printf '%s\n' "$output" | grep -qF "$expected_err"
+}
+
 expect_pass()
 {
     if "$@" > /dev/null 2>&1; then
@@ -152,5 +175,16 @@ expect_pass execute_cmd_as git2 "remove own_repo"
 # verify first user's repo is untouched and clean up
 expect_pass execute_cmd_as git "exists secret_repo"
 expect_pass execute_cmd_as git "remove secret_repo"
+
+# test config validation (invalid UIDs, system accounts, edge cases)
+expect_pass run_config_test_expect_error "Illegal uid '0'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: 0'
+expect_pass run_config_test_expect_error "Illegal uid '00'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: "00"'
+expect_pass run_config_test_expect_error "Illegal uid '04000'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: "04000"'
+expect_pass run_config_test_expect_error "Illegal uid '22'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: 22'
+expect_pass run_config_test_expect_error "Illegal user 'root'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: root\n    uid: 4000'
+expect_pass run_config_test_expect_error "system account" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: nobody\n    uid: 65534'
+expect_pass run_config_test_expect_error "Illegal user 'null'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - uid: 4000'
+expect_pass run_config_test $'external_hostname: localhost\nexternal_port: 20222\naccounts: []'
+expect_pass run_config_test $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: nokeys\n    uid: 4002'
 
 safe_tput setaf 2; echo "All test OK"; safe_tput sgr0
