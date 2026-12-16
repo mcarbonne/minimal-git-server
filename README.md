@@ -54,6 +54,8 @@ accounts:
 [...]
 ```
 
+Each entry under `accounts` creates an isolated SSH account with its own private repository directory (`/srv/git/<user>`, mode `700`). Accounts cannot access each other's repositories. Multiple SSH public keys can be listed for a single account, either for multiple devices of one person or to share a workspace among several people (e.g., a team or project account).
+
 
 ## Basic Usage
 To manage your repositories, simply log in:

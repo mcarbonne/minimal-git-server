@@ -2,18 +2,72 @@
 
 set -e
 
+safe_tput()
+{
+    if [[ -t 1 ]] && [[ -n "${TERM:-}" ]]; then
+        tput "$@" 2>/dev/null || true
+    fi
+}
+
+execute_cmd_as()
+{
+    local user="$1"
+    shift
+    echo "Executing ($user) $*"
+    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 20222 "${user}@localhost" "$*"
+}
+
 execute_cmd()
 {
-    echo "Executing $*"
-    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 20222 git@localhost "$*"
+    execute_cmd_as git "$*"
+}
+
+git_ls_remote()
+{
+    local user="$1"
+    local repo_path="$2"
+    GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+        git ls-remote "ssh://${user}@localhost:20222${repo_path}"
+}
+
+check_mode()
+{
+    local expected="$1"
+    local target="$2"
+    local actual
+    actual=$(docker exec test-minimal-git-server stat -c '%a' "$target")
+    [ "$actual" = "$expected" ]
+}
+
+run_config_test()
+{
+    local cfg="$1"
+    local cfg_file
+    cfg_file=$(mktemp)
+    printf '%s\n' "$cfg" > "$cfg_file"
+    local rc=0
+    docker run --rm \
+        -v "$cfg_file:/srv/config.yml:ro" \
+        test-minimal-git-server true || rc=$?
+    rm -f "$cfg_file"
+    return "$rc"
+}
+
+run_config_test_expect_error()
+{
+    local expected_err="$1"
+    local cfg="$2"
+    local output rc=0
+    output=$(run_config_test "$cfg" 2>&1) || rc=$?
+    [ "$rc" -ne 0 ] && printf '%s\n' "$output" | grep -qF "$expected_err"
 }
 
 expect_pass()
 {
     if "$@" > /dev/null 2>&1; then
-        echo -en "$*\t"; tput setaf 2; echo "OK"; tput sgr0
+        echo -en "$*\t"; safe_tput setaf 2; echo "OK"; safe_tput sgr0
     else
-        echo -en "$*\t"; tput setaf 1; echo "KO"; tput sgr0
+        echo -en "$*\t"; safe_tput setaf 1; echo "KO"; safe_tput sgr0
         exit 1
     fi
 }
@@ -21,9 +75,9 @@ expect_pass()
 expect_fail()
 {
     if ! "$@" > /dev/null 2>&1; then
-        echo -en "$*\t"; tput setaf 2; echo "OK"; tput sgr0
+        echo -en "$*\t"; safe_tput setaf 2; echo "OK"; safe_tput sgr0
     else
-        echo -en "$*\t"; tput setaf 1; echo "KO"; tput sgr0
+        echo -en "$*\t"; safe_tput setaf 1; echo "KO"; safe_tput sgr0
         exit 1
     fi
 }
@@ -40,8 +94,12 @@ accounts:
   - user: git
     uid: 4000
     keys:
+      - "$(cat ~/.ssh/id_rsa.pub)"
+  - user: git2
+    uid: 4001
+    keys:
+      - "$(cat ~/.ssh/id_rsa.pub)"
 EOM
-echo "      - \"$(cat ~/.ssh/id_rsa.pub)\"" >> "$test_folder/config.yml"
 
 
 
@@ -82,5 +140,51 @@ expect_pass execute_cmd "create toto/abc/123"
 expect_pass execute_cmd "remove toto"
 expect_fail execute_cmd "exists toto/abc/123"
 
+# test permissions
+expect_pass check_mode 711 /srv/git
+expect_pass check_mode 700 /srv/git/git
+expect_pass check_mode 700 /srv/git/git2
+expect_pass check_mode 644 /srv/env
 
-tput setaf 2; echo "All test OK"; tput sgr0
+# test multi-user isolation
+expect_pass execute_cmd_as git "create secret_repo"
+expect_pass git_ls_remote git /srv/git/git/secret_repo
+expect_fail git_ls_remote git2 /srv/git/git/secret_repo
+expect_fail execute_cmd_as git2 "exists ../git/secret_repo"
+expect_fail execute_cmd_as git2 "show ../git/secret_repo"
+expect_fail execute_cmd_as git2 "remove ../git/secret_repo"
+expect_fail execute_cmd_as git2 "rename ../git/secret_repo stolen"
+
+# test path traversal protection
+expect_fail execute_cmd_as git2 "create ../../../tmp/evil_repo"
+expect_pass docker exec test-minimal-git-server test ! -e /tmp/evil_repo
+expect_fail execute_cmd_as git2 "create /tmp/evil_repo"
+expect_pass docker exec test-minimal-git-server test ! -e /tmp/evil_repo
+expect_fail execute_cmd_as git2 "create a/../b"
+expect_fail execute_cmd_as git2 "create ./x"
+expect_fail execute_cmd_as git2 "remove ."
+
+# test second user can still manage its own repos (and traversal on own repos is still rejected)
+expect_pass execute_cmd_as git2 "create own_repo"
+expect_pass execute_cmd_as git2 "exists own_repo"
+expect_fail execute_cmd_as git2 "exists ./own_repo"
+expect_fail execute_cmd_as git2 "exists a/../own_repo"
+expect_pass git_ls_remote git2 /srv/git/git2/own_repo
+expect_pass execute_cmd_as git2 "remove own_repo"
+
+# verify first user's repo is untouched and clean up
+expect_pass execute_cmd_as git "exists secret_repo"
+expect_pass execute_cmd_as git "remove secret_repo"
+
+# test config validation (invalid UIDs, system accounts, edge cases)
+expect_pass run_config_test_expect_error "Illegal uid '0'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: 0'
+expect_pass run_config_test_expect_error "Illegal uid '00'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: "00"'
+expect_pass run_config_test_expect_error "Illegal uid '04000'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: "04000"'
+expect_pass run_config_test_expect_error "Illegal uid '22'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: 22'
+expect_pass run_config_test_expect_error "Illegal user 'root'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: root\n    uid: 4000'
+expect_pass run_config_test_expect_error "system account" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: nobody\n    uid: 65534'
+expect_pass run_config_test_expect_error "Illegal user 'null'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - uid: 4000'
+expect_pass run_config_test $'external_hostname: localhost\nexternal_port: 20222\naccounts: []'
+expect_pass run_config_test $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: nokeys\n    uid: 4002'
+
+safe_tput setaf 2; echo "All test OK"; safe_tput sgr0

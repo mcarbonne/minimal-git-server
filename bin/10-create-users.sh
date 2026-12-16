@@ -8,10 +8,8 @@ for ((i=0; i<$(cfg_count_user); i++)); do
     user=$(cfg_get_account_user "$i") || die "$user"
     uid=$(cfg_get_account_uid "$i") || die "$uid"
 
-    current_uid=$(id -u "$user" 2>/dev/null || echo "0")
-
-    if [[ "$current_uid" == "0" ]]; then
-        echo "Creating $user with uid=$uid (current uid=$current_uid)"
+    if ! id "$user" >/dev/null 2>&1; then
+        echo "Creating $user with uid=$uid"
         adduser -D -s /usr/bin/git-shell -u "$uid" "$user"
 
         # sshd does not allow to login if no password is set
@@ -20,9 +18,15 @@ for ((i=0; i<$(cfg_count_user); i++)); do
 
         cp -R /srv/conf/git-shell-commands /home/"$user"/git-shell-commands
         chmod -R 755 /home/"$user"/git-shell-commands
-    elif [[ "$current_uid" != "$uid" ]]; then
-        die "Fatal, cannot change UID (from $current_uid to $uid). Please re-create container.";
     else
-        continue
+        current_uid=$(id -u "$user")
+        current_shell=$(awk -F: -v u="$user" '$1 == u { print $7 }' /etc/passwd)
+        if [[ "$current_shell" != "/usr/bin/git-shell" ]]; then
+            die "Fatal, user '$user' is a system account (shell='$current_shell')."
+        elif [[ "$current_uid" != "$uid" ]]; then
+            die "Fatal, cannot change UID (from $current_uid to $uid). Please re-create container."
+        else
+            continue
+        fi
     fi
 done

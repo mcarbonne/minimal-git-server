@@ -18,6 +18,7 @@ then
     exit 1
 fi
 
+validate_repo_path "$1"
 GIT_REPO="${REPO_ROOT}/$USER/$1"
 if is_git_repo "$GIT_REPO"; then
     ok "Repo $1 do exists"

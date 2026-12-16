@@ -24,10 +24,10 @@ cfg_get_account_user()
     local index="$1"
     local user
     user=$(yq ".accounts[$index].user" /srv/config.yml)
-    if [[ "$user" =~ ^[a-z][-a-z0-9_]*$ ]]; then
-        echo "$user"
-    else
+    if [[ "$user" == "null" || "$user" == "root" ]] || [[ ! "$user" =~ ^[a-z][-a-z0-9_]*$ ]]; then
         die "Illegal user '$user'"
+    else
+        echo "$user"
     fi
 }
 
@@ -36,16 +36,17 @@ cfg_get_account_uid()
     local index="$1"
     local uid
     uid=$(yq ".accounts[$index].uid" /srv/config.yml)
-    case $uid in
-        ''|*[!0-9]*) die "Illegal uid '$uid'" ;;
-        *) echo "$uid";;
-    esac
+    if [[ "$uid" =~ ^[1-9][0-9]*$ ]] && (( uid >= 1000 )); then
+        echo "$uid"
+    else
+        die "Illegal uid '$uid'"
+    fi
 }
 
 cfg_get_account_keys()
 {
     local index="$1"
-    yq '.accounts['"$index"'].keys | join("\n")' /srv/config.yml
+    yq '(.accounts['"$index"'].keys // []) | join("\n")' /srv/config.yml
 }
 
 cfg_external_hostname()
