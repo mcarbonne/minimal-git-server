@@ -9,12 +9,14 @@ safe_tput()
     fi
 }
 
+SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=1)
+
 execute_cmd_as()
 {
     local user="$1"
     shift
     echo "Executing ($user) $*"
-    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 20222 "${user}@localhost" "$*"
+    ssh "${SSH_OPTS[@]}" -p 20222 "${user}@localhost" "$*"
 }
 
 execute_cmd()
@@ -26,7 +28,7 @@ git_ls_remote()
 {
     local user="$1"
     local repo_path="$2"
-    GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
+    GIT_SSH_COMMAND="ssh ${SSH_OPTS[*]}" \
         git ls-remote "ssh://${user}@localhost:20222${repo_path}"
 }
 
@@ -37,6 +39,22 @@ check_mode()
     local actual
     actual=$(docker exec test-minimal-git-server stat -c '%a' "$target")
     [ "$actual" = "$expected" ]
+}
+
+wait_container_ready()
+{
+    local timeout="${1:-15}"
+    local deadline=$((SECONDS + timeout))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        if [ "$(docker inspect -f '{{.State.Running}}' test-minimal-git-server 2>/dev/null)" != "true" ]; then
+            return 1
+        fi
+        if execute_cmd "help" > /dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 1
 }
 
 run_config_test()
@@ -86,6 +104,8 @@ test_folder=$(mktemp -d)
 echo "test folder: $test_folder"
 mkdir "$test_folder/ssh"
 mkdir "$test_folder/git"
+ssh-keygen -q -t ed25519 -N "" -f "$test_folder/id_test"
+SSH_OPTS+=(-o IdentitiesOnly=yes -i "$test_folder/id_test")
 
 cat > "$test_folder/config.yml" << EOM
 external_hostname: localhost
@@ -94,11 +114,11 @@ accounts:
   - user: git
     uid: 4000
     keys:
-      - "$(cat ~/.ssh/id_rsa.pub)"
+      - "$(cat "$test_folder/id_test.pub")"
   - user: git2
     uid: 4001
     keys:
-      - "$(cat ~/.ssh/id_rsa.pub)"
+      - "$(cat "$test_folder/id_test.pub")"
 EOM
 
 
@@ -111,7 +131,7 @@ docker run -v "${test_folder}"/ssh:/srv/ssh -v "${test_folder}"/git:/srv/git -v 
         --name test-minimal-git-server -d -p 20222:22 test-minimal-git-server
 
 
-sleep 5 # wait container to be ready
+expect_pass wait_container_ready
 
 expect_pass execute_cmd "create abc123"
 expect_fail execute_cmd "create abc123" # test cannot override
@@ -175,6 +195,14 @@ expect_pass execute_cmd_as git2 "remove own_repo"
 # verify first user's repo is untouched and clean up
 expect_pass execute_cmd_as git "exists secret_repo"
 expect_pass execute_cmd_as git "remove secret_repo"
+
+# test container restart preserves git-shell-commands and help
+expect_pass docker restart test-minimal-git-server
+expect_pass wait_container_ready
+expect_pass docker exec test-minimal-git-server grep -q "create" /srv/conf/git-shell-commands/help
+expect_pass execute_cmd "create restart_repo"
+expect_pass execute_cmd "exists restart_repo"
+expect_pass execute_cmd "remove restart_repo"
 
 # test config validation (invalid UIDs, system accounts, edge cases)
 expect_pass run_config_test_expect_error "Illegal uid '0'" $'external_hostname: localhost\nexternal_port: 20222\naccounts:\n  - user: bad\n    uid: 0'
