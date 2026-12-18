@@ -102,6 +102,16 @@ expect_fail()
 
 test_folder=$(mktemp -d)
 echo "test folder: $test_folder"
+cleanup()
+{
+    docker rm -f test-minimal-git-server > /dev/null 2>&1 || true
+    if [ -n "${test_folder:-}" ] && [ -d "$test_folder" ]; then
+        docker run --rm --entrypoint /bin/sh -v "$test_folder:/cleanup" test-minimal-git-server \
+            -c 'rm -rf /cleanup/* /cleanup/.[!.]* /cleanup/..?*' > /dev/null 2>&1 || true
+        rm -rf "$test_folder" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
 mkdir "$test_folder/ssh"
 mkdir "$test_folder/git"
 ssh-keygen -q -t ed25519 -N "" -f "$test_folder/id_test"
