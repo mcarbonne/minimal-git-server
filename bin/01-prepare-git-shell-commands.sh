@@ -2,6 +2,14 @@
 
 set -eu
 
+# On a container restart the commands were already renamed by the first start.
+# Skip instead of failing on the unmatched glob (and keep the existing help).
+set -- /srv/conf/git-shell-commands/*.sh
+if [ ! -e "$1" ]; then
+    echo "git-shell-commands already prepared, skipping"
+    exit 0
+fi
+
 cat > /srv/conf/git-shell-commands/help << EOM
 #!/bin/bash
 
