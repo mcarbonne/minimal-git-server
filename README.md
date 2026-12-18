@@ -18,7 +18,6 @@ This tool follows [semantic versioning](https://semver.org/).
 
 Pre-built images are available on github packages:
 - `ghcr.io/mcarbonne/minimal-git-server:main` (`main` branch)
-- `ghcr.io/mcarbonne/minimal-git-server:dev` (`dev` branch)
 - `ghcr.io/mcarbonne/minimal-git-server:latest`: latest tagged version
 - `ghcr.io/mcarbonne/minimal-git-server:x.x.x`
 - `ghcr.io/mcarbonne/minimal-git-server:x.x`
